@@ -1,10 +1,15 @@
 package invites
 
 import (
+	"errors"
+
+	"github.com/radekkrejcirik01/Koala-backend/pkg/model/chats"
 	"github.com/radekkrejcirik01/Koala-backend/pkg/model/users"
 	"github.com/radekkrejcirik01/Koala-backend/pkg/service"
 	"gorm.io/gorm"
 )
+
+var ErrInviteNotFound = errors.New("invite not found")
 
 type Invite struct {
 	Id       uint   `gorm:"primary_key;auto_increment;not_null"`
@@ -92,22 +97,32 @@ func SendInvite(db *gorm.DB, t *Invite) (string, error) {
 	return "Invite sent ✅", service.SendNotification(db, &fcmNotification)
 }
 
-// AcceptInvite updates accepted column in invites table
+// AcceptInvite updates accepted column in invites table and creates the chat of the new friends
 func AcceptInvite(db *gorm.DB, t *Invite) (string, error) {
-	if err := db.
-		Table("invites").
-		Where("receiver = ? AND sender = ?", t.Sender, t.Receiver).
-		Update("accepted", 1).
-		Error; err != nil {
-		return "", err
-	}
-
 	sender, err := users.GetUser(db, t.Sender)
 	if err != nil {
 		return "", err
 	}
 
 	receiver, err := users.GetUser(db, t.Receiver)
+	if err != nil {
+		return "", err
+	}
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		result := tx.
+			Table("invites").
+			Where("receiver = ? AND sender = ? AND accepted = 0", t.Sender, t.Receiver).
+			Update("accepted", 1)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrInviteNotFound
+		}
+
+		return chats.CreateChat(tx, sender.Id, receiver.Id)
+	})
 	if err != nil {
 		return "", err
 	}

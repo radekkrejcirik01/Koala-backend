@@ -14,6 +14,7 @@ import (
 	"github.com/radekkrejcirik01/Koala-backend/pkg/model/users"
 	"github.com/radekkrejcirik01/Koala-backend/pkg/service"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const MessageType = "message"
@@ -164,7 +165,7 @@ func GetChats(db *gorm.DB, username, lastTimeMs, lastId string) ([]ChatData, err
 
 	query := db.
 		Table("chats").
-		Where("(user_low_id = ? OR user_high_id = ?) AND last_message_id > 0", user.Id, user.Id)
+		Where("user_low_id = ? OR user_high_id = ?", user.Id, user.Id)
 
 	if lastTimeMs != "" && lastId != "" {
 		query = query.Where("(last_activity_at < ? OR (last_activity_at = ? AND id < ?))",
@@ -1040,6 +1041,22 @@ func getOrCreateChats(tx *gorm.DB, user users.UserData, friendIds []int64) ([]Ch
 	return chats, nil
 }
 
+// CreateChat creates an empty chat between new friends, it keeps the chat when they already have one.
+// The chat is listed from now, before its first message
+func CreateChat(tx *gorm.DB, userId, friendId int64) error {
+	low, high := sortIds(userId, friendId)
+
+	return tx.
+		Table("chats").
+		Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&Chat{
+			UserLowId:      low,
+			UserHighId:     high,
+			LastActivityAt: time.Now().UnixMilli(),
+		}).
+		Error
+}
+
 // countFriends counts how many of the given users are user's friends
 func countFriends(db *gorm.DB, username string, friendIds []int64) (int64, error) {
 	var count int64
@@ -1401,7 +1418,12 @@ func friendIdOf(chat Chat, userId int64) int64 {
 	return chat.UserLowId
 }
 
+// isUnread is false for a chat without messages yet
 func isUnread(chat Chat, userId int64) bool {
+	if chat.LastMessageId == 0 {
+		return false
+	}
+
 	lastReadAt := chat.HighLastReadAt
 	if chat.UserLowId == userId {
 		lastReadAt = chat.LowLastReadAt
